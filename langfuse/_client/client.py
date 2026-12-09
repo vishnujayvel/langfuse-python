@@ -263,6 +263,7 @@ class Langfuse:
         skills (Optional[SkillsConfig]): Configure available skills; attach them with propagate_attributes(attach_skills=True). Shared clients use the first configuration for their public key.
         span_exporter (Optional[SpanExporter]): Custom OpenTelemetry span exporter for the Langfuse span processor. If omitted, Langfuse creates an OTLPSpanExporter pointed at the Langfuse OTLP endpoint. If provided, Langfuse does not wire `base_url`, exporter headers, exporter auth, exporter timeout, `otel_compression`, or the `LANGFUSE_OTEL_MAX_BATCH_SIZE_BYTES` request size limit into it. Configure endpoint, headers, timeout, and compression on the exporter instance directly. If you are sending spans to Langfuse v4 or using Langfuse Cloud Fast Preview, include `x-langfuse-ingestion-version=4` on the exporter to enable real time processing of exported spans.
         otel_compression (Optional[Literal["gzip", "none"]]): Compression for span batches sent by the default OTLP span exporter: "gzip" (default) or "none" to send uncompressed. If unset, the LANGFUSE_OTEL_COMPRESSION, OTEL_EXPORTER_OTLP_TRACES_COMPRESSION and OTEL_EXPORTER_OTLP_COMPRESSION environment variables apply, in that order, then gzip. Values are case-insensitive; an invalid value falls through to the next setting.
+        additional_span_exporters (Optional[Sequence[SpanExporter]]): Extra OpenTelemetry span exporters that receive the same spans Langfuse exports, for example an OTLPSpanExporter for a second observability backend. Unlike adding your own span processor to the tracer provider, these exporters get Langfuse's project scoping, `should_export_span` filter and `mask_otel_spans` masking, so both backends see the same, masked spans. Each exporter has its own batch queue, so between flushes a slow or failing exporter does not delay or drop exports to Langfuse. `flush()` exports all queued spans synchronously, including those for these exporters, so it waits for each of them. `mask_otel_spans` runs once per exporter, from separate threads, so it must be thread-safe. Media upload applies to Langfuse only: these exporters receive media attributes unchanged, including inline base64 data. Exporters are shut down when the tracer provider shuts down. If several Langfuse clients share one tracer provider and the same exporter, spans that every client exports (such as third-party GenAI spans) reach that exporter once per client. Ignored when tracing is disabled. Shared clients use the first configuration for their public key.
 
     Example:
         ```python
@@ -330,6 +331,7 @@ class Langfuse:
         span_exporter: Optional[SpanExporter] = None,
         otel_compression: Optional[Literal["gzip", "none"]] = None,
         skills: Optional[SkillsConfig] = None,
+        additional_span_exporters: Optional[Sequence[SpanExporter]] = None,
     ):
         self._base_url = (
             base_url
@@ -419,6 +421,7 @@ class Langfuse:
             span_exporter=span_exporter,
             otel_compression=otel_compression,
             skills=skills,
+            additional_span_exporters=additional_span_exporters,
         )
         self._mask = self._resources.mask
 

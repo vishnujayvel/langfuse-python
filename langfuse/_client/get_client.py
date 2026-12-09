@@ -58,6 +58,7 @@ def _create_client_from_instance(
         span_exporter=instance.span_exporter,
         otel_compression=instance.otel_compression,
         skills=instance.skills,
+        additional_span_exporters=instance.additional_span_exporters,
         httpx_client=instance.httpx_client,
     )
 

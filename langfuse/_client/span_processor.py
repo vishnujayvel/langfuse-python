@@ -15,7 +15,7 @@ import base64
 import logging
 import os
 import threading
-from typing import Callable, Dict, Literal, Optional, cast
+from typing import Callable, Dict, Literal, Optional, Sequence, cast
 
 from opentelemetry import context as context_api
 from opentelemetry.context import Context
@@ -144,6 +144,8 @@ class LangfuseSpanProcessor(BatchSpanProcessor):
     filtering and export capabilities.
     """
 
+    _additional_span_processors: Sequence[BatchSpanProcessor] = ()
+
     def __init__(
         self,
         *,
@@ -160,6 +162,7 @@ class LangfuseSpanProcessor(BatchSpanProcessor):
         mask_otel_spans: Optional[MaskOtelSpansFunction] = None,
         otel_compression: Optional[Literal["gzip", "none"]] = None,
         skills: Optional[SkillsConfig] = None,
+        additional_span_exporters: Optional[Sequence[SpanExporter]] = None,
     ):
         self._available_skills = (
             serialize_available_skills(skills["available"])
@@ -226,13 +229,36 @@ class LangfuseSpanProcessor(BatchSpanProcessor):
                 mask_otel_spans=mask_otel_spans,
             )
 
+        export_timeout_millis = timeout * 1_000 if timeout else None
+        schedule_delay_millis = (
+            flush_interval * 1_000 if flush_interval is not None else None
+        )
+
+        # Each additional exporter gets its own batch queue and worker thread, so
+        # a slow or failing backend cannot delay or drop exports to Langfuse.
+        # They receive the same filtered and masked spans as Langfuse, but media
+        # upload stays Langfuse-only.
+        self._additional_span_processors = [
+            BatchSpanProcessor(
+                span_exporter=LangfuseTransformingSpanExporter(
+                    exporter=additional_exporter,
+                    media_manager=None,
+                    mask_otel_spans=mask_otel_spans,
+                )
+                if mask_otel_spans is not None
+                else additional_exporter,
+                export_timeout_millis=export_timeout_millis,
+                max_export_batch_size=flush_at,
+                schedule_delay_millis=schedule_delay_millis,
+            )
+            for additional_exporter in additional_span_exporters or []
+        ]
+
         super().__init__(
             span_exporter=span_exporter,
-            export_timeout_millis=timeout * 1_000 if timeout else None,
+            export_timeout_millis=export_timeout_millis,
             max_export_batch_size=flush_at,
-            schedule_delay_millis=flush_interval * 1_000
-            if flush_interval is not None
-            else None,
+            schedule_delay_millis=schedule_delay_millis,
         )
 
     def on_start(self, span: Span, parent_context: Optional[Context] = None) -> None:
@@ -337,8 +363,40 @@ class LangfuseSpanProcessor(BatchSpanProcessor):
                 )
 
             super().on_end(span)
+
+            for additional_processor in self._additional_span_processors:
+                try:
+                    additional_processor.on_end(span)
+                except Exception as error:
+                    langfuse_logger.warning(
+                        "Trace: additional span exporter failed to enqueue span "
+                        "name='%s'. Error: %s",
+                        span.name,
+                        error,
+                    )
         finally:
             self._cleanup_app_root_state(span)
+
+    def force_flush(self, timeout_millis: Optional[int] = None) -> bool:
+        flushed = super().force_flush(timeout_millis)
+
+        for additional_processor in self._additional_span_processors:
+            flushed = additional_processor.force_flush(timeout_millis) and flushed
+
+        return flushed
+
+    def shutdown(self) -> None:
+        try:
+            super().shutdown()
+        finally:
+            for additional_processor in self._additional_span_processors:
+                try:
+                    additional_processor.shutdown()
+                except Exception as error:
+                    langfuse_logger.warning(
+                        "Trace: additional span exporter failed to shut down. Error: %s",
+                        error,
+                    )
 
     def _mark_app_root_candidate(self, *, span: Span, parent_context: Context) -> None:
         trace_id = format_trace_id(span.context.trace_id)

@@ -21,7 +21,7 @@ import threading
 import urllib.request
 import weakref
 from queue import Full, Queue
-from typing import Any, Callable, Dict, List, Literal, Optional, cast
+from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, cast
 
 import httpx
 from opentelemetry import trace as otel_trace_api
@@ -133,6 +133,7 @@ class LangfuseResourceManager:
         span_exporter: Optional[SpanExporter] = None,
         otel_compression: Optional[Literal["gzip", "none"]] = None,
         skills: Optional[SkillsConfig] = None,
+        additional_span_exporters: Optional[Sequence[SpanExporter]] = None,
     ) -> "LangfuseResourceManager":
         if public_key in cls._instances:
             return cls._instances[public_key]
@@ -172,6 +173,7 @@ class LangfuseResourceManager:
                     span_exporter=span_exporter,
                     otel_compression=otel_compression,
                     skills=skills,
+                    additional_span_exporters=additional_span_exporters,
                 )
 
                 cls._instances[public_key] = instance
@@ -202,6 +204,7 @@ class LangfuseResourceManager:
         span_exporter: Optional[SpanExporter] = None,
         otel_compression: Optional[Literal["gzip", "none"]] = None,
         skills: Optional[SkillsConfig] = None,
+        additional_span_exporters: Optional[Sequence[SpanExporter]] = None,
     ) -> None:
         self.public_key = public_key
         self.secret_key = secret_key
@@ -225,6 +228,7 @@ class LangfuseResourceManager:
         self.span_exporter = span_exporter
         self.otel_compression = otel_compression
         self.skills = skills
+        self.additional_span_exporters = additional_span_exporters
         self.tracer_provider: Optional[TracerProvider] = None
 
         self._custom_httpx_client = httpx_client
@@ -265,6 +269,7 @@ class LangfuseResourceManager:
                 mask_otel_spans=mask_otel_spans,
                 otel_compression=otel_compression,
                 skills=skills,
+                additional_span_exporters=additional_span_exporters,
             )
             tracer_provider.add_span_processor(langfuse_processor)
 
