@@ -1,3 +1,4 @@
+import base64
 import time
 from queue import Queue
 from types import SimpleNamespace
@@ -299,6 +300,19 @@ def test_find_and_process_media_gemini_inline_data_non_string_data_passes_throug
             "image/png",
         ),
         (
+            {"type": "blob", "modality": "image", "content": "iVBORw0KGgo="},
+            "application/octet-stream",
+        ),
+        (
+            {
+                "type": "blob",
+                "modality": "image",
+                "mime_type": None,
+                "content": "iVBORw0KGgo=",
+            },
+            "application/octet-stream",
+        ),
+        (
             {
                 "type": "binary",
                 "media_type": "application/pdf",
@@ -324,26 +338,28 @@ def test_find_and_process_media_genai_binary_part_is_processed(
     )
 
     processed_part = result[0]["parts"][1]
+    upload_job = queue.get_nowait()
+
     assert isinstance(processed_part["content"], LangfuseMedia)
-    assert processed_part["content"]._content_type == expected_content_type
     assert {k: v for k, v in processed_part.items() if k != "content"} == {
         k: v for k, v in part.items() if k != "content"
     }
-    assert part["content"] != processed_part["content"]
     assert result[0]["parts"][0] == {"type": "text", "content": "hi"}
-    assert queue.qsize() == 1
+    assert upload_job["content_type"] == expected_content_type
+    assert upload_job["content_bytes"] == base64.b64decode(part["content"])
+    assert queue.empty()
 
 
 @pytest.mark.parametrize(
     "part",
     [
         {"type": "blob", "mime_type": None, "content": "JVBERi0xLjQ="},
-        {"type": "blob", "modality": "image", "content": "iVBORw0KGgo="},
         {"type": "blob", "mime_type": "image/png", "content": b"raw-bytes"},
+        {"type": "blob", "mime_type": "image/png", "content": ""},
         {"type": "binary", "mime_type": "application/pdf", "content": "JVBERi0="},
+        {"type": "binary", "modality": "image", "content": "JVBERi0="},
         {"type": "text", "mime_type": "text/plain", "content": "JVBERi0xLjQ="},
         {"type": "uri", "mime_type": "image/png", "uri": "https://x.test/a.png"},
-        {"type": "blob", "mime_type": "image/png", "content": "@@@langfuseMedia:x@@@"},
     ],
 )
 def test_find_and_process_media_genai_non_media_part_passes_through(part):
@@ -354,6 +370,48 @@ def test_find_and_process_media_genai_non_media_part_passes_through(part):
         media_upload_queue=queue,
     )
 
+    result = manager._find_and_process_media(
+        data=part, trace_id="trace-id", observation_id=None, field="input"
+    )
+
+    assert result == part
+    assert queue.empty()
+
+
+def test_find_and_process_media_genai_blob_with_data_uri_content_keeps_its_header():
+    queue = Queue()
+    manager = MediaManager(
+        api_client=SimpleNamespace(media=Mock()),
+        httpx_client=Mock(),
+        media_upload_queue=queue,
+    )
+
+    part = {
+        "type": "blob",
+        "mime_type": "application/pdf",
+        "content": "data:image/png;base64,iVBORw0KGgo=",
+    }
+    result = manager._find_and_process_media(
+        data=part, trace_id="trace-id", observation_id=None, field="input"
+    )
+
+    assert isinstance(result["content"], LangfuseMedia)
+    assert queue.get_nowait()["content_type"] == "image/png"
+
+
+def test_find_and_process_media_genai_blob_with_media_reference_is_unchanged():
+    queue = Queue()
+    manager = MediaManager(
+        api_client=SimpleNamespace(media=Mock()),
+        httpx_client=Mock(),
+        media_upload_queue=queue,
+    )
+
+    part = {
+        "type": "blob",
+        "mime_type": "image/png",
+        "content": "@@@langfuseMedia:type=image/png|id=abc|source=base64_data_uri@@@",
+    }
     result = manager._find_and_process_media(
         data=part, trace_id="trace-id", observation_id=None, field="input"
     )

@@ -453,6 +453,8 @@ def test_export_stage_media_skips_already_processed_provider_references(caplog):
         [{"type": "media", "mime_type": "image/png", "data": image_base64}],
         [{"inline_data": {"mime_type": "image/jpeg", "data": image_base64}}],
         [{"inlineData": {"mimeType": "image/png", "data": image_base64}}],
+        [{"type": "blob", "mime_type": "image/png", "content": image_base64}],
+        [{"type": "binary", "media_type": "image/png", "content": image_base64}],
     ]
 
     for payload in provider_payloads:
@@ -526,6 +528,112 @@ def test_export_stage_media_processes_genai_binary_parts(attribute_key, part):
     )
     assert {k: v for k, v in exported_parts[1].items() if k != "content"} == part
     assert media_queue.qsize() == 1
+
+
+def test_export_stage_media_processes_genai_blob_parts_in_sequence_attributes():
+    exporter = InMemorySpanExporter()
+    media_manager, media_queue = _media_manager()
+    image_base64 = base64.b64encode(b"image-bytes").decode("utf-8")
+    blob_message = json.dumps(
+        {
+            "role": "user",
+            "parts": [
+                {"type": "blob", "mime_type": "image/png", "content": image_base64}
+            ],
+        }
+    )
+
+    provider = _tracer_provider(exporter=exporter, media_manager=media_manager)
+    tracer = provider.get_tracer("pydantic-ai")
+
+    with tracer.start_as_current_span("chat") as span:
+        span.set_attribute("gen_ai.input.messages", [blob_message, "plain text"])
+
+    provider.force_flush()
+
+    exported_sequence = exporter.get_finished_spans()[0].attributes[
+        "gen_ai.input.messages"
+    ]
+    exported_part = json.loads(exported_sequence[0])["parts"][0]
+
+    assert exported_part["content"].startswith("@@@langfuseMedia:type=image/png|id=")
+    assert exported_sequence[1] == "plain text"
+    assert media_queue.qsize() == 1
+
+
+def test_mask_otel_spans_receives_genai_blob_part_as_media_reference():
+    exporter = InMemorySpanExporter()
+    media_manager, _ = _media_manager()
+    image_base64 = base64.b64encode(b"image-bytes").decode("utf-8")
+    seen_values: list[str] = []
+
+    def mask_otel_spans(*, params: MaskOtelSpansParams):
+        for span_data in params.spans.values():
+            seen_values.append(span_data.attributes["gen_ai.input.messages"])
+
+        return None
+
+    provider = _tracer_provider(
+        exporter=exporter,
+        media_manager=media_manager,
+        mask_otel_spans=mask_otel_spans,
+    )
+    tracer = provider.get_tracer("pydantic-ai")
+    messages = [
+        {
+            "role": "user",
+            "parts": [
+                {"type": "blob", "mime_type": "image/png", "content": image_base64}
+            ],
+        }
+    ]
+
+    with tracer.start_as_current_span("chat") as span:
+        span.set_attribute("gen_ai.input.messages", json.dumps(messages))
+
+    provider.force_flush()
+
+    assert len(seen_values) == 1
+    assert image_base64 not in seen_values[0]
+    assert "@@@langfuseMedia:type=image/png|id=" in seen_values[0]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        '[{"role": "user", "parts": [{"type": "text", "content": "hello"}]}]',
+        '[{"role": "user", "parts": [{"type": "uri", "mime_type": "image/png",'
+        ' "uri": "https://x.test/a.png", "content": "caption"}]}]',
+    ],
+)
+def test_export_stage_media_prefilter_skips_genai_parts_without_binary_content(
+    monkeypatch, payload
+):
+    media_manager, media_queue = _media_manager()
+    json_load_calls = 0
+    original_json_loads = json.loads
+
+    def count_json_loads(*args, **kwargs):
+        nonlocal json_load_calls
+        json_load_calls += 1
+        return original_json_loads(*args, **kwargs)
+
+    monkeypatch.setattr(span_exporter_module.json, "loads", count_json_loads)
+
+    transforming_exporter = span_exporter_module.LangfuseTransformingSpanExporter(
+        exporter=InMemorySpanExporter(),
+        media_manager=media_manager,
+        mask_otel_spans=None,
+    )
+    span = SimpleNamespace(name="chat", context=SimpleNamespace(trace_id=1, span_id=2))
+
+    result = transforming_exporter._process_media_string(
+        span=span, attribute_key="gen_ai.input.messages", value=payload
+    )
+
+    assert json_load_calls == 0
+    assert result == payload
+    assert media_queue.empty()
 
 
 def test_export_stage_media_replaces_invalid_media_attribute_with_failure_marker():

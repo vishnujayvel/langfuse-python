@@ -638,7 +638,14 @@ def _may_contain_serialized_media(value: str) -> bool:
         '"media_type"' in value or '"mime_type"' in value or '"mimeType"' in value
     )
 
-    return has_media_type_key and ('"data"' in value or '"content"' in value)
+    if not has_media_type_key:
+        return '"modality"' in value and '"blob"' in value
+
+    return '"data"' in value or ('"content"' in value and _has_binary_part_type(value))
+
+
+def _has_binary_part_type(value: str) -> bool:
+    return '"blob"' in value or '"binary"' in value
 
 
 def _media_reference_string(value: Any) -> Optional[str]:

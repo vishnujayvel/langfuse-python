@@ -33,18 +33,32 @@ def _is_langfuse_media_reference(value: Any) -> bool:
 
 
 # Part type -> content-type key: OpenTelemetry GenAI semconv BlobPart, and
-# pydantic-ai's binary part (instrumentation versions 2-4).
+# pydantic-ai's older binary part.
 _GENAI_BINARY_PART_CONTENT_TYPE_KEYS = {"blob": "mime_type", "binary": "media_type"}
 
 
 def _genai_binary_part_content_type(data: Any) -> Optional[str]:
-    if not isinstance(data, dict) or not isinstance(data.get("content"), str):
+    if not isinstance(data, dict):
         return None
 
-    content_type_key = _GENAI_BINARY_PART_CONTENT_TYPE_KEYS.get(str(data.get("type")))
+    content = data.get("content")
+
+    # A data URI is left to the recursive walk, which keeps its own header.
+    if not isinstance(content, str) or not content or content.startswith("data:"):
+        return None
+
+    part_type = str(data.get("type"))
+    content_type_key = _GENAI_BINARY_PART_CONTENT_TYPE_KEYS.get(part_type)
     content_type = data.get(content_type_key) if content_type_key else None
 
-    return content_type if isinstance(content_type, str) and content_type else None
+    if isinstance(content_type, str) and content_type:
+        return content_type
+
+    # Semconv allows a null mime_type on a BlobPart, which always has a modality.
+    if part_type == "blob" and content_type is None and "modality" in data:
+        return "application/octet-stream"
+
+    return None
 
 
 class MediaManager:
