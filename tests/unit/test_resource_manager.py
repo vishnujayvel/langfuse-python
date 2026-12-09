@@ -46,6 +46,7 @@ def test_get_client_preserves_all_settings(monkeypatch):
         return MaskOtelSpansResult()
 
     span_exporter = NoOpSpanExporter()
+    additional_span_exporters = [NoOpSpanExporter()]
 
     settings = {
         "public_key": "pk-comprehensive",
@@ -60,6 +61,7 @@ def test_get_client_preserves_all_settings(monkeypatch):
         "additional_headers": {"X-Custom": "value"},
         "span_exporter": span_exporter,
         "skills": {"available": [{"name": "support", "version": 2}]},
+        "additional_span_exporters": additional_span_exporters,
     }
 
     original_client = Langfuse(**settings)
@@ -78,6 +80,7 @@ def test_get_client_preserves_all_settings(monkeypatch):
     assert rm.additional_headers == settings["additional_headers"]
     assert rm.span_exporter is span_exporter
     assert rm.skills is settings["skills"]
+    assert rm.additional_span_exporters is additional_span_exporters
 
     original_client.shutdown()
 

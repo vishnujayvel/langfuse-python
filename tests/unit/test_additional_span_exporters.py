@@ -14,7 +14,6 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
 )
 
 from langfuse._client.client import Langfuse
-from langfuse._client.get_client import get_client
 from langfuse._client.span_processor import LangfuseSpanProcessor
 from langfuse._task_manager.media_manager import MediaManager
 from langfuse.types import MaskOtelSpansParams, MaskOtelSpansResult, OtelSpanPatch
@@ -237,32 +236,66 @@ def test_failing_additional_exporter_does_not_affect_langfuse_export(
     assert _names(healthy) == ["survives"]
 
 
-def test_blocked_additional_exporter_does_not_block_langfuse_export(
+def test_flush_exports_langfuse_before_waiting_on_additional_exporters(
     make_provider, memory_exporter
 ):
     blocking = BlockingSpanExporter()
     provider, processor = make_provider(
         span_exporter=memory_exporter,
         should_export_span=lambda span: True,
-        flush_interval=0.01,
+        flush_interval=60,
         additional_span_exporters=[blocking],
     )
     tracer = provider.get_tracer("test-dual-write")
 
     try:
-        with tracer.start_as_current_span("first"):
+        with tracer.start_as_current_span("only"):
             pass
+
+        assert _names(memory_exporter) == []
+
+        flush_result: Queue = Queue()
+        flush_thread = threading.Thread(
+            target=lambda: flush_result.put(processor.force_flush()), daemon=True
+        )
+        flush_thread.start()
 
         assert blocking.export_started.wait(timeout=5)
+        assert _names(memory_exporter) == ["only"]
+        assert flush_thread.is_alive()
 
-        with tracer.start_as_current_span("second"):
-            pass
+        blocking.release.set()
+        flush_thread.join(timeout=5)
 
-        # Flush only the Langfuse queue; the additional exporter is still blocked.
-        assert super(LangfuseSpanProcessor, processor).force_flush()
-        assert _names(memory_exporter) == ["first", "second"]
+        assert not flush_thread.is_alive()
+        assert flush_result.get_nowait() is True
     finally:
         blocking.release.set()
+
+
+def test_failing_mask_drops_spans_for_additional_exporters(
+    make_provider, memory_exporter
+):
+    additional = InMemorySpanExporter()
+
+    def failing_mask(*, params: MaskOtelSpansParams) -> MaskOtelSpansResult:
+        raise RuntimeError("synthetic mask failure")
+
+    provider, _ = make_provider(
+        span_exporter=memory_exporter,
+        should_export_span=lambda span: True,
+        mask_otel_spans=failing_mask,
+        additional_span_exporters=[additional],
+    )
+    tracer = provider.get_tracer("test-dual-write")
+
+    with tracer.start_as_current_span("secret") as span:
+        span.set_attribute("user.email", "person@example.com")
+
+    provider.force_flush()
+
+    assert _names(memory_exporter) == []
+    assert _names(additional) == []
 
 
 def test_additional_exporters_use_flush_at_as_batch_size(make_provider):
@@ -346,25 +379,5 @@ def test_client_flush_exports_to_additional_exporters(memory_exporter):
 
         assert _names(memory_exporter) == ["dual-write-span"]
         assert _names(additional) == ["dual-write-span"]
-    finally:
-        tracer_provider.shutdown()
-
-
-def test_get_client_keeps_additional_exporters():
-    additional = InMemorySpanExporter()
-    tracer_provider = TracerProvider()
-    Langfuse(
-        public_key="pk-get-client",
-        secret_key="sk-get-client",
-        base_url="http://localhost:3000",
-        tracer_provider=tracer_provider,
-        span_exporter=InMemorySpanExporter(),
-        additional_span_exporters=[additional],
-    )
-
-    try:
-        client = get_client(public_key="pk-get-client")
-
-        assert client._resources.additional_span_exporters == [additional]
     finally:
         tracer_provider.shutdown()

@@ -144,6 +144,7 @@ class LangfuseSpanProcessor(BatchSpanProcessor):
     filtering and export capabilities.
     """
 
+    # Class default so processors built without __init__ (test fixtures) still work.
     _additional_span_processors: Sequence[BatchSpanProcessor] = ()
 
     def __init__(
@@ -365,15 +366,7 @@ class LangfuseSpanProcessor(BatchSpanProcessor):
             super().on_end(span)
 
             for additional_processor in self._additional_span_processors:
-                try:
-                    additional_processor.on_end(span)
-                except Exception as error:
-                    langfuse_logger.warning(
-                        "Trace: additional span exporter failed to enqueue span "
-                        "name='%s'. Error: %s",
-                        span.name,
-                        error,
-                    )
+                additional_processor.on_end(span)
         finally:
             self._cleanup_app_root_state(span)
 
