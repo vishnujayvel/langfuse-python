@@ -32,6 +32,21 @@ def _is_langfuse_media_reference(value: Any) -> bool:
     )
 
 
+# Part type -> content-type key: OpenTelemetry GenAI semconv BlobPart, and
+# pydantic-ai's binary part (instrumentation versions 2-4).
+_GENAI_BINARY_PART_CONTENT_TYPE_KEYS = {"blob": "mime_type", "binary": "media_type"}
+
+
+def _genai_binary_part_content_type(data: Any) -> Optional[str]:
+    if not isinstance(data, dict) or not isinstance(data.get("content"), str):
+        return None
+
+    content_type_key = _GENAI_BINARY_PART_CONTENT_TYPE_KEYS.get(str(data.get("type")))
+    content_type = data.get(content_type_key) if content_type_key else None
+
+    return content_type if isinstance(content_type, str) and content_type else None
+
+
 class MediaManager:
     def __init__(
         self,
@@ -198,6 +213,30 @@ class MediaManager:
 
                 copied = data.copy()
                 copied["data"] = media
+
+                return copied
+
+            # OpenTelemetry GenAI semconv / pydantic-ai
+            binary_part_content_type = _genai_binary_part_content_type(data)
+
+            if binary_part_content_type is not None:
+                if _is_langfuse_media_reference(data["content"]):
+                    return data
+
+                media = LangfuseMedia(
+                    base64_data_uri=f"data:{binary_part_content_type};base64,"
+                    + data["content"],
+                )
+
+                self._process_media(
+                    media=media,
+                    trace_id=trace_id,
+                    observation_id=observation_id,
+                    field=field,
+                )
+
+                copied = data.copy()
+                copied["content"] = media
 
                 return copied
 

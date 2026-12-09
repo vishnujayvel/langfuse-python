@@ -481,6 +481,53 @@ def test_export_stage_media_skips_already_processed_provider_references(caplog):
         )
 
 
+@pytest.mark.parametrize(
+    ("attribute_key", "part"),
+    [
+        (
+            "gen_ai.input.messages",
+            {"type": "blob", "mime_type": "application/pdf"},
+        ),
+        (
+            "pydantic_ai.all_messages",
+            {"type": "binary", "media_type": "application/pdf"},
+        ),
+    ],
+)
+def test_export_stage_media_processes_genai_binary_parts(attribute_key, part):
+    exporter = InMemorySpanExporter()
+    media_manager, media_queue = _media_manager()
+    pdf_base64 = base64.b64encode(b"%PDF-1.4 document-bytes").decode("utf-8")
+    messages = [
+        {
+            "role": "user",
+            "parts": [
+                {"type": "text", "content": "Summarize this PDF"},
+                {**part, "content": pdf_base64},
+            ],
+        }
+    ]
+
+    provider = _tracer_provider(exporter=exporter, media_manager=media_manager)
+    tracer = provider.get_tracer("pydantic-ai")
+
+    with tracer.start_as_current_span("chat") as span:
+        span.set_attribute(attribute_key, json.dumps(messages))
+
+    provider.force_flush()
+
+    exported_value = exporter.get_finished_spans()[0].attributes[attribute_key]
+    exported_parts = json.loads(exported_value)[0]["parts"]
+
+    assert pdf_base64 not in exported_value
+    assert exported_parts[0] == {"type": "text", "content": "Summarize this PDF"}
+    assert exported_parts[1]["content"].startswith(
+        "@@@langfuseMedia:type=application/pdf|id="
+    )
+    assert {k: v for k, v in exported_parts[1].items() if k != "content"} == part
+    assert media_queue.qsize() == 1
+
+
 def test_export_stage_media_replaces_invalid_media_attribute_with_failure_marker():
     exporter = InMemorySpanExporter()
     media_manager, media_queue = _media_manager()

@@ -638,7 +638,7 @@ def _may_contain_serialized_media(value: str) -> bool:
         '"media_type"' in value or '"mime_type"' in value or '"mimeType"' in value
     )
 
-    return has_media_type_key and '"data"' in value
+    return has_media_type_key and ('"data"' in value or '"content"' in value)
 
 
 def _media_reference_string(value: Any) -> Optional[str]:

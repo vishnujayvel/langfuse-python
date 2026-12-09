@@ -282,6 +282,86 @@ def test_find_and_process_media_gemini_inline_data_non_string_data_passes_throug
     assert queue.empty()
 
 
+@pytest.mark.parametrize(
+    ("part", "expected_content_type"),
+    [
+        (
+            {"type": "blob", "mime_type": "application/pdf", "content": "JVBERi0xLjQ="},
+            "application/pdf",
+        ),
+        (
+            {
+                "type": "blob",
+                "modality": "image",
+                "mime_type": "image/png",
+                "content": "iVBORw0KGgo=",
+            },
+            "image/png",
+        ),
+        (
+            {
+                "type": "binary",
+                "media_type": "application/pdf",
+                "content": "JVBERi0xLjQ=",
+            },
+            "application/pdf",
+        ),
+    ],
+)
+def test_find_and_process_media_genai_binary_part_is_processed(
+    part, expected_content_type
+):
+    queue = Queue()
+    manager = MediaManager(
+        api_client=SimpleNamespace(media=Mock()),
+        httpx_client=Mock(),
+        media_upload_queue=queue,
+    )
+
+    data = [{"role": "user", "parts": [{"type": "text", "content": "hi"}, part]}]
+    result = manager._find_and_process_media(
+        data=data, trace_id="trace-id", observation_id=None, field="input"
+    )
+
+    processed_part = result[0]["parts"][1]
+    assert isinstance(processed_part["content"], LangfuseMedia)
+    assert processed_part["content"]._content_type == expected_content_type
+    assert {k: v for k, v in processed_part.items() if k != "content"} == {
+        k: v for k, v in part.items() if k != "content"
+    }
+    assert part["content"] != processed_part["content"]
+    assert result[0]["parts"][0] == {"type": "text", "content": "hi"}
+    assert queue.qsize() == 1
+
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        {"type": "blob", "mime_type": None, "content": "JVBERi0xLjQ="},
+        {"type": "blob", "modality": "image", "content": "iVBORw0KGgo="},
+        {"type": "blob", "mime_type": "image/png", "content": b"raw-bytes"},
+        {"type": "binary", "mime_type": "application/pdf", "content": "JVBERi0="},
+        {"type": "text", "mime_type": "text/plain", "content": "JVBERi0xLjQ="},
+        {"type": "uri", "mime_type": "image/png", "uri": "https://x.test/a.png"},
+        {"type": "blob", "mime_type": "image/png", "content": "@@@langfuseMedia:x@@@"},
+    ],
+)
+def test_find_and_process_media_genai_non_media_part_passes_through(part):
+    queue = Queue()
+    manager = MediaManager(
+        api_client=SimpleNamespace(media=Mock()),
+        httpx_client=Mock(),
+        media_upload_queue=queue,
+    )
+
+    result = manager._find_and_process_media(
+        data=part, trace_id="trace-id", observation_id=None, field="input"
+    )
+
+    assert result == part
+    assert queue.empty()
+
+
 @pytest.mark.parametrize("status_code", [429, 503])
 def test_media_api_calls_do_not_multiply_client_retries(monkeypatch, status_code):
     monkeypatch.setattr(time, "sleep", lambda _seconds: None)
